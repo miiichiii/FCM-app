@@ -1121,3 +1121,67 @@ canvas {
 .gate-stats-cell.mono {
   text-align: right;
 }
+
+.analysis-mode #singleStainEmptyHint,
+.analysis-mode #singleStainSection {
+  display: none;
+}
+
+#gateName {
+  width: 100%;
+}
+
+#gateReport {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 700px;
+}
+
+.gate-report-renderer {
+  width: 650px;
+  height: 420px;
+}
+
+@media print {
+  html.printing-gates,
+  .printing-gates body {
+    height: auto;
+    background: white;
+  }
+
+  .printing-gates .app {
+    display: none;
+  }
+
+  .printing-gates #gateReport {
+    position: static;
+    width: auto;
+    background: white;
+    color: #111;
+    font: 11pt system-ui, sans-serif;
+  }
+
+  #gateReport table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  #gateReport th,
+  #gateReport td {
+    padding: 5px;
+    border-bottom: 1px solid #888;
+    text-align: left;
+  }
+
+  #gateReport figure {
+    margin: 16px 0;
+    break-inside: avoid;
+  }
+
+  #gateReport img {
+    display: block;
+    max-width: 100%;
+    max-height: 12cm;
+  }
+}

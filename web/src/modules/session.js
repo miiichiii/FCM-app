@@ -108,7 +108,7 @@ export function buildDatasetSignature(dataset) {
   ].join("::");
 }
 
-function serializePlot(plot) {
+export function serializePlot(plot) {
   return {
     id: String(plot.id),
     xParam: Number(plot.xParam ?? 0),
@@ -125,7 +125,7 @@ function serializePlot(plot) {
   };
 }
 
-function restorePlot(plot, nParams) {
+export function restorePlot(plot, nParams) {
   const restored = createPlotState({
     xParam: clampParamIndex(plot?.xParam, nParams),
     yParam: clampParamIndex(plot?.yParam, nParams, 1),

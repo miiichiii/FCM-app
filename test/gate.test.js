@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import test from "node:test";
 import { createDefaultState } from "../web/src/state.js";
-import { addGate, getGateAncestors, getGateById } from "../web/src/modules/gate.js";
+import { addGate, getGateAncestors, getGateById, gateFromPixelRect, gateToPixelRect } from "../web/src/modules/gate.js";
 
 // Mock window for Node.js environment
 global.window = {
@@ -45,4 +45,23 @@ test("Gate hierarchy", () => {
   const ancestors3 = getGateAncestors(state, "3");
   assert.strictEqual(ancestors3.length, 1);
   assert.strictEqual(ancestors3[0].id, "1");
+});
+
+test("rectangle gates use the independent transformed X and Y axes", () => {
+  const geometry = {
+    plot: { xParam: 0, yParam: 1, xScale: "arcsinh", yScale: "logicle" },
+    plotArea: { left: 10, top: 20, width: 200, height: 100 },
+    axisRanges: { xMin: 0, xMax: 150 * Math.sinh(2), yMin: -9900, yMax: 9900 },
+    scaleParams: { arcsinhCofactor: 150, logicleLinthresh: 100 },
+  };
+  const gate = gateFromPixelRect({ ...geometry, pixelRect: { x0: 60, x1: 160, y0: 45, y1: 95 } });
+  assert.ok(Math.abs(gate.xMin - 150 * Math.sinh(0.5)) < 1e-9);
+  assert.ok(Math.abs(gate.xMax - 150 * Math.sinh(1.5)) < 1e-9);
+  assert.ok(Math.abs(gate.yMin - (-900)) < 1e-9);
+  assert.ok(Math.abs(gate.yMax - 900) < 1e-9);
+  const overlay = gateToPixelRect({ ...geometry, gate });
+  assert.ok(Math.abs(overlay.x0 - 60) < 1e-9);
+  assert.ok(Math.abs(overlay.x1 - 160) < 1e-9);
+  assert.ok(Math.abs(overlay.y0 - 95) < 1e-9);
+  assert.ok(Math.abs(overlay.y1 - 45) < 1e-9);
 });

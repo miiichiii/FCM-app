@@ -12,7 +12,7 @@ import { getCompSliderConfig } from "./compUi.js";
  * @param {{ onApplyComp?: Function }} options
  *   onApplyComp(fromIndex, toIndex, value) — コンペンセーション係数を適用するコールバック
  */
-export function createPlotCard(state, plot, onActivate, { onApplyComp } = {}) {
+export function createPlotCard(state, plot, onActivate, { onApplyComp, showParentEvents = false } = {}) {
   const el = document.createElement("div");
   el.className = "plot-card";
 
@@ -452,9 +452,9 @@ export function createPlotCard(state, plot, onActivate, { onApplyComp } = {}) {
     }
 
     const params = dataset.params;
-    const opts = params.map((p, i) => `<option value="${i}">${p.label}</option>`).join("");
-    xSel.innerHTML = opts;
-    ySel.innerHTML = opts;
+    const options = params.map((param, index) => new Option(param.label, String(index)));
+    xSel.replaceChildren(...options);
+    ySel.replaceChildren(...options.map((option) => option.cloneNode(true)));
     xSel.value  = String(plot.xParam);
     ySel.value  = String(plot.yParam);
     xScaleSel.value = plot.xScale;
@@ -524,7 +524,7 @@ export function createPlotCard(state, plot, onActivate, { onApplyComp } = {}) {
     const gateChain = selectedGate
       ? [selectedGate, ...getGateAncestors(state, selectedGate.id)]
       : [];
-    const gateDefs = gateChain.map((g) => g.definition).filter(Boolean);
+    const gateDefs = (showParentEvents ? gateChain.slice(1) : gateChain).map((g) => g.definition).filter(Boolean);
 
     let usedN = 0;
     let totalN = n;
@@ -638,6 +638,10 @@ export function createPlotCard(state, plot, onActivate, { onApplyComp } = {}) {
     }
 
     // Gate overlays
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotArea.left, plotArea.top, plotArea.width, plotArea.height);
+    ctx.clip();
     for (const gate of gateChain) {
       if (!gate.definition) continue;
       const gateRect = gateToPixelRect({ gate: gate.definition, plot, plotArea, axisRanges, scaleParams });
@@ -651,6 +655,8 @@ export function createPlotCard(state, plot, onActivate, { onApplyComp } = {}) {
         );
       }
     }
+
+    ctx.restore();
 
     if (dragging) {
       ctx.strokeStyle = theme.plotDrag;
@@ -676,7 +682,7 @@ export function createPlotCard(state, plot, onActivate, { onApplyComp } = {}) {
     if (scopeLabel === "preview") overlayRight.textContent += ` of ${dataset.nEvents.toLocaleString()}`;
   }
 
-  return { el, render };
+  return { el, render, destroy: () => ro.disconnect() };
 }
 
 // ── ヘルパー: フィールドラベル付き wrap ──────────────────────────

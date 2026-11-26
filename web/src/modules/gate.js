@@ -48,20 +48,20 @@ export function gateFromPixelRect({ plot, pixelRect, plotArea, axisRanges, scale
   const y0 = clamp(pixelRect.y0, top, top + height);
   const y1 = clamp(pixelRect.y1, top, top + height);
 
-  const xMinT = transformValue(plot.scale, axisRanges.xMin, scaleParams);
-  const xMaxT = transformValue(plot.scale, axisRanges.xMax, scaleParams);
-  const yMinT = transformValue(plot.scale, axisRanges.yMin, scaleParams);
-  const yMaxT = transformValue(plot.scale, axisRanges.yMax, scaleParams);
+  const xMinT = transformValue(plot.xScale ?? plot.scale, axisRanges.xMin, scaleParams);
+  const xMaxT = transformValue(plot.xScale ?? plot.scale, axisRanges.xMax, scaleParams);
+  const yMinT = transformValue(plot.yScale ?? plot.scale, axisRanges.yMin, scaleParams);
+  const yMaxT = transformValue(plot.yScale ?? plot.scale, axisRanges.yMax, scaleParams);
 
   const tx0 = lerp(xMinT, xMaxT, (Math.min(x0, x1) - left) / width);
   const tx1 = lerp(xMinT, xMaxT, (Math.max(x0, x1) - left) / width);
   const ty0 = lerp(yMaxT, yMinT, (Math.min(y0, y1) - top) / height);
   const ty1 = lerp(yMaxT, yMinT, (Math.max(y0, y1) - top) / height);
 
-  const rx0 = inverseTransformValue(plot.scale, tx0, scaleParams);
-  const rx1 = inverseTransformValue(plot.scale, tx1, scaleParams);
-  const ry0 = inverseTransformValue(plot.scale, ty0, scaleParams);
-  const ry1 = inverseTransformValue(plot.scale, ty1, scaleParams);
+  const rx0 = inverseTransformValue(plot.xScale ?? plot.scale, tx0, scaleParams);
+  const rx1 = inverseTransformValue(plot.xScale ?? plot.scale, tx1, scaleParams);
+  const ry0 = inverseTransformValue(plot.yScale ?? plot.scale, ty0, scaleParams);
+  const ry1 = inverseTransformValue(plot.yScale ?? plot.scale, ty1, scaleParams);
 
   const xMin = Math.min(rx0, rx1);
   const xMax = Math.max(rx0, rx1);
@@ -85,15 +85,15 @@ export function gateToPixelRect({ gate, plot, plotArea, axisRanges, scaleParams 
 
   const { left, top, width, height } = plotArea;
 
-  const xMinT = transformValue(plot.scale, axisRanges.xMin, scaleParams);
-  const xMaxT = transformValue(plot.scale, axisRanges.xMax, scaleParams);
-  const yMinT = transformValue(plot.scale, axisRanges.yMin, scaleParams);
-  const yMaxT = transformValue(plot.scale, axisRanges.yMax, scaleParams);
+  const xMinT = transformValue(plot.xScale ?? plot.scale, axisRanges.xMin, scaleParams);
+  const xMaxT = transformValue(plot.xScale ?? plot.scale, axisRanges.xMax, scaleParams);
+  const yMinT = transformValue(plot.yScale ?? plot.scale, axisRanges.yMin, scaleParams);
+  const yMaxT = transformValue(plot.yScale ?? plot.scale, axisRanges.yMax, scaleParams);
 
-  const gx0T = transformValue(plot.scale, gate.xMin, scaleParams);
-  const gx1T = transformValue(plot.scale, gate.xMax, scaleParams);
-  const gy0T = transformValue(plot.scale, gate.yMin, scaleParams);
-  const gy1T = transformValue(plot.scale, gate.yMax, scaleParams);
+  const gx0T = transformValue(plot.xScale ?? plot.scale, gate.xMin, scaleParams);
+  const gx1T = transformValue(plot.xScale ?? plot.scale, gate.xMax, scaleParams);
+  const gy0T = transformValue(plot.yScale ?? plot.scale, gate.yMin, scaleParams);
+  const gy1T = transformValue(plot.yScale ?? plot.scale, gate.yMax, scaleParams);
 
   const x0 = left + ((gx0T - xMinT) / (xMaxT - xMinT)) * width;
   const x1 = left + ((gx1T - xMinT) / (xMaxT - xMinT)) * width;

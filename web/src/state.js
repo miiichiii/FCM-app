@@ -43,6 +43,8 @@ export function createDefaultState() {
 
 export function setDataset(state, dataset) {
   state.dataset = dataset;
+  state.density.cacheByPlotId.clear();
+  state.density.pendingByPlotId.clear();
   state.gates = [];
   state.selectedGateId = "root";
   state.nextGateId = 1;

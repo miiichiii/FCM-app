@@ -57,7 +57,7 @@ test("fcs: parseFcsFile reads preview points from DATA segment", async () => {
   const textBytesBase = encodeLatin1(text);
   const textEndBase = textStart + textBytesBase.length - 1;
 
-  const dataStart = textEndBase + 1 + 20; // give some slack to update text with offsets
+  const dataStart = textEndBase + 1 + 64; // give some slack to update text with offsets
 
   const bytesPerEvent = 4; // 2 params * 2 bytes
   const dataEnd = dataStart + bytesPerEvent * nEvents - 1;
@@ -124,4 +124,19 @@ test("fcs: parseFcsFile keeps zero-event files as zero events", async () => {
   assert.equal(parsed.params.length, 2);
   assert.equal(parsed.preview.channels[0].length, 0);
   assert.equal(parsed.preview.channels[1].length, 0);
+});
+
+test("fcs: uses declared big-endian order and rejects truncated DATA", async () => {
+  const text = "|$TOT|2|$PAR|1|$DATATYPE|D|$BYTEORD|8,7,6,5,4,3,2,1|$P1N|FL1-A|$P1B|64|";
+  const dataStart = 58 + text.length;
+  const dataEnd = dataStart + 15;
+  const header = "FCS3.1    " + [58, dataStart - 1, dataStart, dataEnd, 0, 0].map(pad8).join("");
+  const bytes = new Uint8Array(dataEnd + 1);
+  bytes.set(encodeLatin1(header + text));
+  const view = new DataView(bytes.buffer);
+  view.setFloat64(dataStart, -100.5, false);
+  view.setFloat64(dataStart + 8, 4512.125, false);
+  const parsed = await parseFcsFile(bytes.buffer);
+  assert.deepEqual(Array.from(parsed.preview.channels[0]), [-100.5, 4512.125]);
+  await assert.rejects(parseFcsFile(bytes.buffer.slice(0, -1)), /DATA segment/);
 });

@@ -2,8 +2,8 @@ export function parseFcsByteOrder(value) {
   const normalized = String(value ?? "")
     .trim()
     .replace(/\s+/g, "");
-  if (normalized === "4,3,2,1" || normalized === "2,1") return true;
-  if (normalized === "1,2,3,4" || normalized === "1,2") return false;
+  if (normalized === "1,2,3,4,5,6,7,8" || normalized === "1,2,3,4" || normalized === "1,2") return true;
+  if (normalized === "8,7,6,5,4,3,2,1" || normalized === "4,3,2,1" || normalized === "2,1") return false;
   return null;
 }
 
@@ -24,9 +24,9 @@ export function resolveFcsEndian({
     (dataType === "I" && bytesPerParam.some((b) => b > 1));
 
   if (!needsEndian) return true;
+  if (declaredLittleEndian != null) return declaredLittleEndian;
 
-  const candidates =
-    declaredLittleEndian == null ? [true, false] : [declaredLittleEndian, !declaredLittleEndian];
+  const candidates = [true, false];
 
   const scored = candidates.map((littleEndian) => ({
     littleEndian,
@@ -45,15 +45,7 @@ export function resolveFcsEndian({
 
   scored.sort((a, b) => b.score - a.score);
 
-  const best = scored[0];
-  const second = scored[1];
-  if (!second) return best.littleEndian;
-
-  // Keep declared byte order when the confidence gap is very small.
-  if (declaredLittleEndian != null && best.score - second.score < 0.2) {
-    return declaredLittleEndian;
-  }
-  return best.littleEndian;
+  return scored[0].littleEndian;
 }
 
 function scoreEndianCandidate({

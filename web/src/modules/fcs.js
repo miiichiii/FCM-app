@@ -48,7 +48,7 @@ const SUPPORTED_FCS_VERSIONS = new Set(["FCS3.0", "FCS3.1"]);
 // 最大ファイルサイズ: 1 GB
 const MAX_FILE_BYTES = 1 * 1024 * 1024 * 1024;
 
-export async function parseFcsFile(buffer) {
+export function readFcsData(buffer) {
   if (buffer.byteLength > MAX_FILE_BYTES) {
     throw new Error(
       `ファイルサイズが上限 (1 GB) を超えています (${(buffer.byteLength / 1024 / 1024 / 1024).toFixed(2)} GB)。`
@@ -81,7 +81,7 @@ export async function parseFcsFile(buffer) {
     throw new Error("Invalid or missing $PAR in FCS TEXT segment");
   }
 
-  let tot = parseInt(keywords.get("$TOT") ?? "", 10);
+  const tot = parseInt(keywords.get("$TOT") ?? "", 10);
   if (!Number.isFinite(tot) || tot < 0) {
     throw new Error("Invalid or missing $TOT in FCS TEXT segment");
   }
@@ -105,32 +105,16 @@ export async function parseFcsFile(buffer) {
     throw new Error("Failed to determine bytes/event from FCS metadata");
   }
 
-  if (dataStart == null) {
-    if (tot === 0) {
-      return makeEmptyDataset(header.version, params, keywords);
-    }
-    dataStart = guessDataStartAfterText(header.textEnd, buffer.byteLength, bytesPerEvent, tot);
-    if (dataStart == null) {
-      throw new Error("Missing DATA offsets in FCS ($BEGINDATA/$ENDDATA) and failed to infer position");
-    }
+  if (tot === 0) return { version: header.version, nEvents: tot, params, keywords };
+
+  dataStart ??= guessDataStartAfterText(header.textEnd, buffer.byteLength, bytesPerEvent, tot);
+  if (dataStart == null || dataStart <= header.textEnd) {
+    throw new Error("Missing or invalid FCS DATA offset");
   }
-
-  if (dataEnd == null || dataEnd < dataStart) {
-    if (tot > 0 && dataStart + tot * bytesPerEvent <= buffer.byteLength) {
-      dataEnd = dataStart + tot * bytesPerEvent - 1;
-    } else {
-      dataEnd = buffer.byteLength - 1;
-    }
-  }
-
-  const availableBytes = Math.max(0, Math.min(buffer.byteLength - dataStart, dataEnd - dataStart + 1));
-  const availableEvents = Math.floor(availableBytes / bytesPerEvent);
-
-  if (tot === 0) tot = availableEvents;
-  if (tot > availableEvents) tot = availableEvents;
-
-  if (tot <= 0) {
-    return makeEmptyDataset(header.version, params, keywords);
+  const requiredEnd = dataStart + tot * bytesPerEvent - 1;
+  dataEnd ??= requiredEnd;
+  if (requiredEnd > dataEnd || dataEnd >= buffer.byteLength) {
+    throw new Error("FCS DATA segment is shorter than the declared event count or out of bounds");
   }
 
   const dataView = new DataView(buffer);
@@ -149,35 +133,42 @@ export async function parseFcsFile(buffer) {
 
   const paramReaders = params.map((p) => createReader(dataView, datatype, p.bits, isLittleEndian));
 
-  const PREVIEW_LIMIT = 2000;
-  const nPreview = Math.min(tot, PREVIEW_LIMIT);
-  const stride = nPreview > 0 ? Math.floor(tot / nPreview) || 1 : 1;
-
-  const TArray = datatype === "D" ? Float64Array : Float32Array;
-  const channelData = params.map(() => new TArray(nPreview));
-
-  for (let i = 0; i < nPreview; i++) {
-    const eventIndex = i * stride;
-    const eventOffset = dataStart + eventIndex * bytesPerEvent;
-
-    if (eventOffset + bytesPerEvent > buffer.byteLength) break;
-
-    let offsetInEvent = 0;
-    for (let p = 0; p < par; p++) {
-      channelData[p][i] = paramReaders[p](eventOffset + offsetInEvent);
-      offsetInEvent += bytesPerParam[p];
-    }
-  }
-
   return {
     version: header.version,
     nEvents: tot,
     params,
-    spill: keywords.get("$SPILLOVER") || keywords.get("$SPILL"),
-    preview: {
-      n: nPreview,
-      channels: channelData,
+    keywords,
+    ArrayType: datatype === "F" ? Float32Array : Float64Array,
+    readEvent(index, output) {
+      let offset = dataStart + index * bytesPerEvent;
+      for (let p = 0; p < par; p++) {
+        output[p] = paramReaders[p](offset);
+        offset += bytesPerParam[p];
+      }
     },
+  };
+}
+
+export async function parseFcsFile(buffer) {
+  const data = readFcsData(buffer);
+  const { version, nEvents, params, keywords, ArrayType, readEvent } = data;
+  if (!nEvents) return makeEmptyDataset(version, params, keywords);
+
+  const nPreview = Math.min(nEvents, 2000);
+  const channelData = params.map(() => new ArrayType(nPreview));
+  const event = new ArrayType(params.length);
+
+  for (let i = 0; i < nPreview; i++) {
+    readEvent(Math.floor(i * nEvents / nPreview), event);
+    for (let p = 0; p < params.length; p++) channelData[p][i] = event[p];
+  }
+
+  return {
+    version,
+    nEvents,
+    params,
+    spill: keywords.get("$SPILLOVER") || keywords.get("$SPILL"),
+    preview: { n: nPreview, channels: channelData },
   };
 }
 

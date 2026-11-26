@@ -1,4 +1,7 @@
 import { createDefaultState, setDataset, setStatusText, updateAllPlots } from "./state.js";
+import { parseFcsSpill } from "./modules/fcsSpill.js";
+import { createGateTemplate, restoreGateTemplate } from "./modules/gateTemplate.js";
+import { populateGateReport } from "./modules/gateReport.js";
 import { parseFcsFile } from "./modules/fcs.js";
 import { createDemoDataset } from "./modules/demo.js";
 import { createPlotCard } from "./modules/plotCard.js";
@@ -40,6 +43,15 @@ async function sha256Hex(buffer) {
 
 const state = createDefaultState();
 const plotsEl = document.getElementById("plots");
+const gateTemplateInput = document.getElementById("gateTemplateInput");
+const openGateTemplateBtn = document.getElementById("openGateTemplateBtn");
+const saveGateTemplateBtn = document.getElementById("saveGateTemplateBtn");
+const gateTemplateStatus = document.getElementById("gateTemplateStatus");
+const printGateReportBtn = document.getElementById("printGateReportBtn");
+const gateReport = document.getElementById("gateReport");
+let loadRequestId = 0;
+let templateRequestId = 0;
+let preparingGateReport = false;
 
 const LARGE_EVENT_THRESHOLD = 500_000;
 
@@ -95,6 +107,11 @@ function markGateStatsStale(message = null) {
 }
 
 function refreshGateStatsUI() {
+  const ready = state.gateStats.status === "ready" && isFullApplyUpToDate();
+  exportGateStatsBtn.disabled = !ready;
+  printGateReportBtn.disabled = !ready || preparingGateReport;
+  refreshGateStatsBtn.disabled = !state.dataset?.sourceFile || !state.gates.length ||
+    state.fullApply.status === "running" || state.gateStats.status === "running";
   if (!gateStatsHintEl || !gateStatsTableEl) return;
   gateStatsTableEl.innerHTML = "";
 
@@ -109,9 +126,15 @@ function refreshGateStatsUI() {
   }
 
   if (!isFullApplyUpToDate()) {
-    gateStatsHintEl.textContent = state.fullApply.status === "running"
-      ? "Apply-to-all is running. Exact gate statistics will unlock when it finishes."
-      : "Run Apply-to-all to compute exact gate statistics from the full compensated dataset.";
+    if (state.fullApply.status === "running") {
+      gateStatsHintEl.textContent = "Processing all events. Gate statistics will appear when counting finishes.";
+    } else if (state.fullApply.status === "error") {
+      gateStatsHintEl.textContent = state.fullApply.error;
+    } else {
+      gateStatsHintEl.textContent = state.dataset.sourceFile
+        ? "Choose a template or click Calculate stats to count all events."
+        : "Load an FCS file to calculate exact gate statistics.";
+    }
     return;
   }
 
@@ -126,7 +149,7 @@ function refreshGateStatsUI() {
   }
 
   if (!state.gateStats.rows.length) {
-    gateStatsHintEl.textContent = "Click Refresh stats to compute exact counts.";
+    gateStatsHintEl.textContent = "Click Calculate stats to compute exact counts.";
     return;
   }
 
@@ -166,6 +189,7 @@ function requestGateStats() {
   }
   state.gateStats.requestId += 1;
   state.gateStats.status = "running";
+  state.gateStats.rows = [];
   state.gateStats.error = null;
   refreshGateStatsUI();
   state.fullWorker.postMessage({
@@ -684,6 +708,8 @@ function refreshApplyUI() {
 }
 
 function refreshGateHierarchyUI() {
+  openGateTemplateBtn.disabled = !state.dataset?.sourceFile;
+  saveGateTemplateBtn.disabled = !state.dataset || !state.gates.length;
   const treeEl = document.getElementById("gateHierarchyTree");
   const gateEditEl = document.getElementById("gateEdit");
   treeEl.innerHTML = "";
@@ -695,7 +721,7 @@ function refreshGateHierarchyUI() {
     item.textContent = gate.name;
     item.classList.toggle("selected", state.selectedGateId === gate.id);
     item.addEventListener("click", () => {
-      state.selectedGateId = gate.id;
+      selectGate(gate);
       refreshGateHierarchyUI();
       updateAllPlots(state);
     });
@@ -712,6 +738,7 @@ function refreshGateHierarchyUI() {
   const selectedGate = getGateById(state, state.selectedGateId);
   if (selectedGate && selectedGate.id !== "root") {
     gateEditEl.hidden = false;
+    document.getElementById("gateName").value = selectedGate.name;
     const def = selectedGate.definition;
     document.getElementById("gateXMin").value = String(def.xMin);
     document.getElementById("gateXMax").value = String(def.xMax);
@@ -722,12 +749,31 @@ function refreshGateHierarchyUI() {
   }
 }
 
+function selectGate(gate) {
+  state.selectedGateId = gate.id;
+  if (!gate.definition) return;
+  const { xParam, yParam } = gate.definition;
+  let plot = state.plots.find((item) => item.xParam === xParam && item.yParam === yParam);
+  if (!plot) {
+    plot = state.createPlot({ xParam, yParam, mode: defaultPlotMode() });
+    state.plots.push(plot);
+    mountPlot(plot);
+  }
+  state.activePlotId = plot.id;
+}
+
 window.addEventListener("gate-hierarchy-changed", () => {
   refreshGateHierarchyUI();
-  updateAllPlots(state);
-  if (isFullApplyUpToDate()) requestGateStats();
-  else markGateStatsStale();
+  refreshGateResults();
 });
+
+function refreshGateResults() {
+  state.density.cacheByPlotId.clear();
+  state.density.pendingByPlotId.clear();
+  updateAllPlots(state);
+  if (isFullApplyUpToDate() && state.gates.length) requestGateStats();
+  else markGateStatsStale();
+}
 
 function mountPlot(plot) {
   const card = createPlotCard(state, plot, () => {
@@ -743,7 +789,8 @@ function mountPlot(plot) {
 }
 
 function resetPlots() {
-  plotsEl.innerHTML = "";
+  for (const card of state.plotCards.values()) card.destroy();
+  plotsEl.replaceChildren();
   state.plotCards.clear();
   state.plots = [];
   state.activePlotId = null;
@@ -781,12 +828,10 @@ function ensureTwoPlots() {
 }
 
 async function loadDatasetFromFile(file) {
-  if (state.fullWorker) {
-    state.fullWorker.terminate();
-    state.fullWorker = null;
-  }
+  const requestId = ++loadRequestId;
   setStatusText("Reading file…");
   const buf = await file.arrayBuffer();
+  if (requestId !== loadRequestId) return;
   setStatusText("Parsing FCS…");
   const parsed = await parseFcsFile(buf);
   const dataset = {
@@ -798,9 +843,15 @@ async function loadDatasetFromFile(file) {
     sourceFile: file,
     sha256: await sha256Hex(buf),
   };
+  if (requestId !== loadRequestId) return;
+  const compensation = createCompModel(parsed.params.length, parseFcsSpill(parsed.spill, parsed.params));
+  state.fullWorker?.terminate();
+  state.fullWorker = null;
   setDataset(state, dataset);
-  state.comp = createCompModel(parsed.params.length, parsed.spill ?? null);
-  const restoredComp = restoreCompSnapshot();
+  state.comp = compensation;
+  const restoredComp = parsed.spill ? { restored: 0 } : restoreCompSnapshot();
+  const compStatus = parsed.spill ? "embedded spillover" :
+    restoredComp.restored > 0 ? "saved compensation" : "no spillover matrix";
   state.compRevision = 0;
   state.fullApply.status = "idle";
   state.fullApply.phase = "";
@@ -825,16 +876,15 @@ async function loadDatasetFromFile(file) {
   setSessionStatus(`Session baseline updated for ${dataset.name}.`);
   setCompControlsEnabled(true);
   ensureTwoPlots();
-  if (dataset.nEvents > 0) {
-    const restoredText = restoredComp.restored > 0 ? ` | restored ${restoredComp.restored} comp pair(s)` : "";
-    setStatusText(`Loaded ${file.name} (${dataset.nEvents.toLocaleString()} events)${restoredText}`);
-  } else {
-    const restoredText = restoredComp.restored > 0 ? ` | restored ${restoredComp.restored} comp pair(s)` : "";
-    setStatusText(`Loaded ${file.name} (0 events: no plot points to draw)${restoredText}`);
-  }
+  gateTemplateStatus.textContent = `Choose a compatible template (${compStatus}).`;
+  refreshGateHierarchyUI();
+  refreshGateStatsUI();
+  switchMode("analysis");
+  setStatusText(`Loaded ${file.name} (${dataset.nEvents.toLocaleString()} events) | ${compStatus}`);
 }
 
 function loadDemo() {
+  loadRequestId++;
   if (state.fullWorker) {
     state.fullWorker.terminate();
     state.fullWorker = null;
@@ -867,6 +917,10 @@ function loadDemo() {
   setSessionStatus(`Session baseline updated for ${demo.name}.`);
   setCompControlsEnabled(true);
   ensureTwoPlots();
+  gateTemplateStatus.textContent = "Open an FCS file before choosing a template.";
+  refreshGateHierarchyUI();
+  refreshGateStatsUI();
+  switchMode(document.getElementById("analysisPanel").hidden ? "comp" : "analysis");
   setStatusText("Loaded demo dataset");
 }
 
@@ -895,18 +949,22 @@ dropZone.addEventListener("drop", async (e) => {
     setStatusText(`Failed to load: ${String(err?.message ?? err)}`);
   }
 });
-fileInput.addEventListener("change", async () => {
-  const file = fileInput.files?.[0];
-  if (!file) return;
-  try {
-    await loadDatasetFromFile(file);
-  } catch (err) {
-    console.error(err);
-    setStatusText(`Failed to load: ${String(err?.message ?? err)}`);
-  } finally {
-    fileInput.value = "";
-  }
-});
+const analysisFileInput = document.getElementById("analysisFileInput");
+document.getElementById("openAnalysisFileBtn").addEventListener("click", () => analysisFileInput.click());
+openGateTemplateBtn.addEventListener("click", () => gateTemplateInput.click());
+for (const input of [fileInput, analysisFileInput]) {
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      await loadDatasetFromFile(file);
+    } catch (err) {
+      console.error(err);
+      setStatusText(`Failed to load: ${String(err?.message ?? err)}`);
+    }
+  });
+}
 
 async function loadSingleStainFiles(fileList) {
   const files = Array.from(fileList ?? []);
@@ -1166,6 +1224,7 @@ function switchMode(mode) {
   tabAnalysisBtn.classList.toggle("active", !isComp);
   tabCompBtn.setAttribute("aria-selected", String(isComp));
   tabAnalysisBtn.setAttribute("aria-selected", String(!isComp));
+  document.body.classList.toggle("analysis-mode", !isComp);
   compPanel.hidden = !isComp;
   analysisPanel.hidden = isComp;
   // 解析パネルのデータ表示を同期
@@ -1297,12 +1356,16 @@ if (plotCompYReset) {
 function ensureFullWorker() {
   if (state.fullWorker) return state.fullWorker;
   const worker = new Worker(new URL("./workers/fullWorker.js", import.meta.url), { type: "module" });
-  worker.addEventListener("message", (e) => handleFullWorkerMessage(e.data));
+  worker.addEventListener("message", (e) => {
+    if (state.fullWorker === worker) handleFullWorkerMessage(e.data);
+  });
   worker.addEventListener("error", (e) => {
+    if (state.fullWorker !== worker) return;
     console.error(e);
     state.fullApply.status = "error";
     state.fullApply.error = String(e?.message ?? e);
     refreshApplyUI();
+    refreshGateStatsUI();
     setStatusText(`Worker error: ${state.fullApply.error}`);
     setCompControlsEnabled(true);
   });
@@ -1358,6 +1421,7 @@ function handleFullWorkerMessage(msg) {
       setCompControlsEnabled(true);
       setStatusText(`Apply-to-all done (${Number(msg.nEvents ?? 0).toLocaleString()} events)`);
       if (state.gates.length > 0) requestGateStats();
+      updateAllPlots(state);
       return;
     }
     case "apply-cancelled": {
@@ -1410,7 +1474,7 @@ function handleFullWorkerMessage(msg) {
       return;
     }
     case "gate-stats-result": {
-      if (msg.requestId !== state.gateStats.requestId) return;
+      if (!isFullApplyUpToDate() || !state.gates.length || msg.requestId !== state.gateStats.requestId) return;
       state.gateStats.status = "ready";
       state.gateStats.rows = Array.isArray(msg.rows) ? msg.rows : [];
       state.gateStats.error = null;
@@ -1418,7 +1482,7 @@ function handleFullWorkerMessage(msg) {
       return;
     }
     case "gate-stats-error": {
-      if (msg.requestId !== state.gateStats.requestId) return;
+      if (!isFullApplyUpToDate() || !state.gates.length || msg.requestId !== state.gateStats.requestId) return;
       state.gateStats.status = "error";
       state.gateStats.rows = [];
       state.gateStats.error = String(msg.message ?? "Failed to compute gate statistics");
@@ -1440,8 +1504,10 @@ function handleFullWorkerMessage(msg) {
 }
 
 async function startApplyToAll() {
-  if (!state.dataset?.sourceFile || !state.comp || (state.dataset.nEvents ?? 0) <= 0) return;
+  if (!state.dataset?.sourceFile || !state.comp || state.fullApply.status === "running") return;
   const worker = ensureFullWorker();
+  state.density.cacheByPlotId.clear();
+  state.density.pendingByPlotId.clear();
   state.fullApply.status = "running";
   state.fullApply.phase = "starting";
   state.fullApply.done = 0;
@@ -1449,6 +1515,7 @@ async function startApplyToAll() {
   state.fullApply.appliedRevision = null;
   state.fullApply.error = null;
   refreshApplyUI();
+  refreshGateStatsUI();
   setCompControlsEnabled(false);
 
   const coeffCopy = new Float32Array(state.comp.coeffs);
@@ -1531,13 +1598,16 @@ if (importSessionInput) {
 }
 
 if (refreshGateStatsBtn) {
-  refreshGateStatsBtn.addEventListener("click", () => requestGateStats());
+  refreshGateStatsBtn.addEventListener("click", () => {
+    if (isFullApplyUpToDate()) requestGateStats();
+    else startApplyToAll();
+  });
 }
 
 if (exportGateStatsBtn) {
   exportGateStatsBtn.addEventListener("click", () => {
-    if (!state.gateStats.rows.length || !isFullApplyUpToDate()) {
-      setStatusText("Run Apply-to-all and refresh stats before exporting gate statistics.");
+    if (state.gateStats.status !== "ready" || !isFullApplyUpToDate()) {
+      setStatusText("Calculate stats before exporting gate statistics.");
       return;
     }
     const blob = new Blob([gateStatsToCsv(state.gateStats.rows)], { type: "text/csv;charset=utf-8" });
@@ -1573,11 +1643,12 @@ for (const id of ["gateXMin", "gateXMax", "gateYMin", "gateYMax"]) {
     const selectedGate = getGateById(state, state.selectedGateId);
     if (!selectedGate || selectedGate.id === "root") return;
 
-    const xMin = Number(document.getElementById("gateXMin").value);
-    const xMax = Number(document.getElementById("gateXMax").value);
-    const yMin = Number(document.getElementById("gateYMin").value);
-    const yMax = Number(document.getElementById("gateYMax").value);
-    if (![xMin, xMax, yMin, yMax].every(Number.isFinite)) return;
+    const [xMin, xMax, yMin, yMax] = ["gateXMin", "gateXMax", "gateYMin", "gateYMax"]
+      .map((inputId) => document.getElementById(inputId).valueAsNumber);
+    if (![xMin, xMax, yMin, yMax].every(Number.isFinite)) {
+      refreshGateHierarchyUI();
+      return;
+    }
 
     selectedGate.definition.xMin = Math.min(xMin, xMax);
     selectedGate.definition.xMax = Math.max(xMin, xMax);
@@ -1585,8 +1656,79 @@ for (const id of ["gateXMin", "gateXMax", "gateYMin", "gateYMax"]) {
     selectedGate.definition.yMax = Math.max(yMin, yMax);
     
     refreshGateHierarchyUI();
-    updateAllPlots(state);
-    if (isFullApplyUpToDate()) requestGateStats();
-    else markGateStatsStale();
+    refreshGateResults();
   });
 }
+
+document.getElementById("gateName").addEventListener("change", (event) => {
+  const selected = getGateById(state, state.selectedGateId);
+  if (!selected || selected.id === "root") return;
+  selected.name = event.target.value.trim() || selected.name;
+  refreshGateHierarchyUI();
+  refreshGateResults();
+});
+
+saveGateTemplateBtn.addEventListener("click", () => {
+  const template = createGateTemplate(state);
+  const blob = new Blob([JSON.stringify(template, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${state.dataset.name.replace(/\.fcs$/i, "")}-gate-template.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+  gateTemplateStatus.textContent = "Template saved.";
+});
+
+gateTemplateInput.addEventListener("change", async () => {
+  const file = gateTemplateInput.files?.[0];
+  gateTemplateInput.value = "";
+  if (!file || !state.dataset?.sourceFile) return;
+
+  const dataset = state.dataset;
+  const requestId = ++templateRequestId;
+  try {
+    const template = JSON.parse(await file.text());
+    if (state.dataset !== dataset || requestId !== templateRequestId) return;
+    const { gates, plots, nextGateId } = restoreGateTemplate(template, dataset.params);
+    state.gates = gates;
+    state.nextGateId = nextGateId;
+    state.gatingArmed = false;
+    if (plots.length) restorePlots(plots);
+    selectGate(gates[0]);
+    gateTemplateStatus.textContent = `Applied ${file.name} (${gates.length} gates), using the current sample’s compensation.`;
+    window.dispatchEvent(new Event("gate-hierarchy-changed"));
+    if (!isFullApplyUpToDate()) startApplyToAll();
+  } catch (err) {
+    if (state.dataset !== dataset || requestId !== templateRequestId) return;
+    gateTemplateStatus.textContent = `Template not applied: ${String(err?.message ?? err)}`;
+  }
+});
+
+printGateReportBtn.addEventListener("click", async () => {
+  if (preparingGateReport || state.gateStats.status !== "ready" || !isFullApplyUpToDate()) return;
+  const rows = state.gateStats.rows;
+  preparingGateReport = true;
+  printGateReportBtn.disabled = true;
+  try {
+    populateGateReport(gateReport, state);
+    await Promise.all(Array.from(gateReport.querySelectorAll("img"), (image) => image.decode()));
+    if (state.gateStats.rows !== rows) {
+      gateReport.replaceChildren();
+      return;
+    }
+    document.documentElement.classList.add("printing-gates");
+    window.print();
+  } catch (error) {
+    gateReport.replaceChildren();
+    document.documentElement.classList.remove("printing-gates");
+    setStatusText(`Cannot prepare gate report: ${error.message}`);
+  } finally {
+    preparingGateReport = false;
+    refreshGateStatsUI();
+  }
+});
+window.addEventListener("afterprint", () => {
+  gateReport.replaceChildren();
+  document.documentElement.classList.remove("printing-gates");
+});
